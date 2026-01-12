@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Simple Pong — Single File with Sound, Difficulty & Serve Rules</title>
+  <style>
+    :root{
+      --bg:#0b0b0b;
+      --panel:#111;
+      --accent:#00d4ff;
+      --text:#e6f7ff;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial;background:linear-gradient(180deg,#060606 0%, #0f0f12 100%);color:var(--text)}
+    .container{max-width:940px;margin:28px auto;text-align:center;padding:0 18px}
+    h1{margin:6px 0 12px 0;font-weight:600;color:var(--accent);text-shadow:0 2px 8px rgba(0,0,0,.6)}
+    #scoreboard{display:inline-flex;align-items:center;gap:12px;font-size:32px;margin-bottom:10px;user-select:none}
+    #scoreboard .separator{color:#7a8c95;font-size:28px}
+    canvas#game{background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border:2px solid rgba(255,255,255,0.05);border-radius:8px;display:block;margin:0 auto;cursor:none;box-shadow:0 10px 30px rgba(0,0,0,0.6)}
+    .controls{display:flex;gap:12px;align-items:center;justify-content:center;margin-top:12px;flex-wrap:wrap}
+    .controls select, .controls button, .controls label {font-size:14px;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.06);background:rgba(255,255,255,0.02);color:var(--text)}
+    .controls .small {font-size:13px;color:#9fb5c2}
+    .status {margin-top:8px;color:#9fb5c2;font-size:14px}
+    .overlay {
+      position: absolute; left: 50%; top: 50%;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      color: rgba(255,255,255,0.9);
+      font-size: 18px;
+      background: rgba(0,0,0,0.45);
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.04);
+      display:none;
+    }
+    .hud {display:flex;gap:16px;align-items:center;justify-content:center;margin-top:10px;flex-wrap:wrap}
+    .serve-indicator {color:#cbeff9;font-weight:600}
+    @media (max-width:760px){
+      #scoreboard{font-size:26px}
+      canvas#game{width:100%}
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Simple Pong</h1>
+
+    <div id="scoreboard">
+      <span id="left-score">0</span>
+      <span class="separator">—</span>
+      <span id="right-score">0</span>
+    </div>
+
+    <div style="position:relative; display:inline-block;">
+      <canvas id="game" width="800" height="500"></canvas>
+      <div id="overlay" class="overlay"></div>
+    </div>
+
+    <div class="hud">
+      <div class="serve-indicator">Serve: <span id="serve-who">—</span></div>
+      <div class="small">Press <kbd>Space</kbd> to serve</div>
+    </div>
+
+    <div class="controls" aria-hidden="false" style="margin-bottom:6px">
+      <label>
+        Difficulty:
+        <select id="difficulty">
+          <option value="easy">Easy</option>
+          <option value="medium" selected>Medium</option>
+          <option value="hard">Hard</option>
+        </select>
+      </label>
+
+      <label>
+        Serve rule:
+        <select id="serve-rule">
+          <option value="loser" selected>Loser serves next</option>
+          <option value="winner">Winner serves next</option>
+        </select>
+      </label>
+
+      <button id="toggle">Start</button>
+      <button id="restart">Restart</button>
+    </div>
+
+    <div class="status small">Controls: Move mouse over canvas or use Arrow Up / Arrow Down to move the left paddle.</div>
+  </div>
+
+  <script>
+  // Single-file Pong with sound, difficulty and serve rules
+  (function () {
+    // Canvas and context
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    // DOM
+    const leftScoreEl = document.getElementById('left-score');
+    const rightScoreEl = document.getElementById('right-score');
+    const toggleBtn = document.getElementById('toggle');
+    const restartBtn = document.getElementById('restart');
+    const difficultySel = document.getElementById('difficulty');
+    const serveRuleSel = document.getElementById('serve-rule');
+    const overlay = document.getElementById('overlay');
+    const serveWhoEl = document.getElementById('serve-who');
+
+    // DPR
+    const DPR = Math.max(1, window.devicePixelRatio || 1);
+    const WIDTH = 800, HEIGHT = 500;
+    canvas.width = WIDTH * DPR; canvas.height = HEIGHT * DPR;
+    canvas.style.width = WIDTH + 'px'; canvas.style.height = HEIGHT + 'px';
+    ctx.scale(DPR, DPR);
+
+    // Game objects
+    const paddle = {
+      width: 12,
+      height: 100,
+      left: { x: 10, y: (HEIGHT - 100) / 2 },
+      right: { x: WIDTH - 10 - 12, y: (HEIGHT - 100) / 2 }
+    };
+
+    const ball = {
+      r: 8,
+      x: WIDTH / 2,
+      y: HEIGHT / 2,
+      vx: 0,
+      vy: 0,
+      speedBase: 6
+    };
+
+    let leftScore = 0, rightScore = 0;
+
+    // Controls
+    let arrowUp = false, arrowDown = false;
+    const playerSpeed = 6;
+
+    // AI params (changed by difficulty)
+    let aiMaxSpeed = 4.4;
+    let aiError = 0.05; // chance to offset and miss slightly
+
+    // Game states
+    let running = false; // Start/Pause
+    let serving = true;  // waiting to serve
+    let server = Math.random() > 0.5 ? 'left' : 'right'; // who will serve next
+    let animationId = null;
+
+    // Sound (Web Audio API)
+    let audioCtx = null;
+    function ensureAudio() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+    }
+    function beep(freq=440, time=0.06, type='sine', vol=0.06) {
+      ensureAudio();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = type;
+      o.frequency.value = freq;
+      g.gain.value = vol;
+      o.connect(g); g.connect(audioCtx.destination);
+      const now = audioCtx.currentTime;
+      g.gain.setValueAtTime(vol, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + time);
+      o.start(now);
+      o.stop(now + time + 0.02);
+    }
+
+    function playSound(type) {
+      // small palette of sounds
+      if (!window.AudioContext && !window.webkitAudioContext) return;
+      if (type === 'paddle') beep(880, 0.05, 'sawtooth', 0.06);
+      else if (type === 'wall') beep(520, 0.04, 'square', 0.04);
+      else if (type === 'score') { beep(1200,0.12,'sine',0.08); beep(900,0.08,'sine',0.06); }
+      else if (type === 'serve') beep(660,0.06,'triangle',0.05);
+      else beep(440,0.04,'sine',0.04);
+    }
+
+    // Helpers
+    function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+    function resetBallForServe(serv) {
+      // Place ball next to serving paddle and zero velocity
+      serving = true;
+      server = serv;
+      if (server === 'left') {
+        ball.x = paddle.left.x + paddle.width + ball.r + 6;
+      } else {
+        ball.x = paddle.right.x - ball.r - 6;
+      }
+      ball.y = paddle[server].y + paddle.height / 2;
+      ball.vx = 0; ball.vy = 0;
+      updateServeDisplay();
+    }
+
+    function serveBall() {
+      // Launch ball from server towards opponent
+      const dir = (server === 'left') ? 1 : -1;
+      const angle = (Math.random() * Math.PI / 5) - (Math.PI / 10); // -18..18 deg
+      ball.vx = dir * ball.speedBase * Math.cos(angle);
+      ball.vy = ball.speedBase * Math.sin(angle) * (Math.random() > 0.5 ? 1 : -1);
+      serving = false;
+      playSound('serve');
+    }
+
+    function wallCollision() {
+      if (ball.y - ball.r <= 0) {
+        ball.y = ball.r; ball.vy = -ball.vy; playSound('wall');
+      } else if (ball.y + ball.r >= HEIGHT) {
+        ball.y = HEIGHT - ball.r; ball.vy = -ball.vy; playSound('wall');
+      }
+    }
+
+    function paddleCollision() {
+      // Left paddle
+      const lp = paddle.left;
+      if (ball.x - ball.r <= lp.x + paddle.width) {
+        if (ball.y >= lp.y && ball.y <= lp.y + paddle.height && ball.vx < 0) {
+          ball.x = lp.x + paddle.width + ball.r;
+          ball.vx = -ball.vx * 1.05;
+          const relativeY = (ball.y - (lp.y + paddle.height / 2));
+          ball.vy += relativeY * 0.035;
+          playSound('paddle');
+        }
+      }
+      // Right paddle
+      const rp = paddle.right;
+      if (ball.x + ball.r >= rp.x) {
+        if (ball.y >= rp.y && ball.y <= rp.y + paddle.height && ball.vx > 0) {
+          ball.x = rp.x - ball.r;
+          ball.vx = -ball.vx * 1.05;
+          const relativeY = (ball.y - (rp.y + paddle.height / 2));
+          ball.vy += relativeY * 0.035;
+          playSound('paddle');
+        }
+      }
+    }
+
+    function updateAI() {
+      // Simple AI: follow ball with limited speed and small error margin depending on difficulty
+      // If serving and AI is server, perform a short random delay then serve
+      const targetY = ball.y - paddle.height / 2;
+      let delta = targetY - paddle.right.y;
+
+      // Add small intentional offset on easy to simulate mistakes
+      if (Math.random() < aiError) {
+        delta += (Math.random() - 0.5) * 80; // offset target randomly sometimes
+      }
+
+      paddle.right.y += clamp(delta, -aiMaxSpeed, aiMaxSpeed);
+      paddle.right.y = clamp(paddle.right.y, 0, HEIGHT - paddle.height);
+
+      if (serving && server === 'right' && running) {
+        // auto-serve after short random delay
+        if (!window._aiServeTimeout) {
+          window._aiServeTimeout = setTimeout(() => {
+            if (serving && server === 'right' && running) {
+              serveBall();
+            }
+            window._aiServeTimeout = null;
+          }, 500 + Math.random() * 800);
+        }
+      }
+    }
+
+    function updatePlayer() {
+      if (arrowUp) paddle.left.y -= playerSpeed;
+      if (arrowDown) paddle.left.y += playerSpeed;
+      paddle.left.y = clamp(paddle.left.y, 0, HEIGHT - paddle.height);
+    }
+
+    function checkScore() {
+      if (ball.x + ball.r < 0) {
+        // Right scores
+        rightScore += 1; rightScoreEl.textContent = rightScore;
+        playSound('score');
+        handleScore('right');
+      } else if (ball.x - ball.r > WIDTH) {
+        // Left scores
+        leftScore += 1; leftScoreEl.textContent = leftScore;
+        playSound('score');
+        handleScore('left');
+      }
+    }
+
+    function handleScore(winner) {
+      // Decide next server based on serve rule
+      const rule = serveRuleSel.value; // 'loser' or 'winner'
+      let nextServer;
+      if (rule === 'winner') nextServer = winner;
+      else nextServer = (winner === 'left') ? 'right' : 'left';
+      resetAfterScore(nextServer);
+    }
+
+    function resetAfterScore(nextServer) {
+      // center paddles slightly
+      paddle.left.y = clamp(paddle.left.y, 0, HEIGHT - paddle.height);
+      paddle.right.y = clamp(paddle.right.y, 0, HEIGHT - paddle.height);
+      resetBallForServe(nextServer);
+    }
+
+    function drawNet() {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 2;
+      const step = 16;
+      for (let y = 0; y < HEIGHT; y += step) {
+        ctx.beginPath();
+        ctx.moveTo(WIDTH / 2, y);
+        ctx.lineTo(WIDTH / 2, y + step / 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function draw() {
+      // background
+      ctx.fillStyle = '#060606';
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+      drawNet();
+
+      // paddles
+      ctx.fillStyle = '#cbeff9';
+      ctx.fillRect(paddle.left.x, paddle.left.y, paddle.width, paddle.height);
+      ctx.fillRect(paddle.right.x, paddle.right.y, paddle.width, paddle.height);
+
+      // ball (if serving show little pulse)
+      ctx.beginPath();
+      ctx.fillStyle = '#00d4ff';
+      const pulse = (serving && server) ? (1 + 0.08 * Math.sin(Date.now() / 120)) : 1;
+      ctx.arc(ball.x, ball.y, ball.r * pulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      // subtle shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      ctx.fillRect(0, HEIGHT - 6, WIDTH, 6);
+    }
+
+    function updateServeDisplay() {
+      serveWhoEl.textContent = server === 'left' ? 'Left (you)' : 'Right (computer)';
+      overlay.style.display = 'none';
+      if (!running) {
+        overlay.style.display = 'block';
+        overlay.textContent = 'Paused';
+      } else if (serving) {
+        overlay.style.display = 'block';
+        overlay.textContent = 'Serve: ' + (server === 'left' ? 'Left (you)' : 'Right (computer)') + ' — press Space';
+      } else {
+        overlay.style.display = 'none';
+      }
+    }
+
+    // Main loop
+    function step() {
+      if (!running) {
+        updateServeDisplay();
+        return; // don't schedule next frame while paused (keeps things frozen)
+      }
+
+      updatePlayer();
+      updateAI();
+
+      if (!serving) {
+        // move ball
+        ball.x += ball.vx;
+        ball.y += ball.vy;
+        wallCollision();
+        paddleCollision();
+        checkScore();
+      } else {
+        // if serving and server is left, keep ball anchored to player paddle so it follows them
+        if (server === 'left') {
+          ball.y = paddle.left.y + paddle.height / 2;
+          ball.x = paddle.left.x + paddle.width + ball.r + 6;
+        } else {
+          ball.y = paddle.right.y + paddle.height / 2;
+          ball.x = paddle.right.x - ball.r - 6;
+        }
+      }
+
+      draw();
+      updateServeDisplay();
+      animationId = requestAnimationFrame(step);
+    }
+
+    // Input handlers
+    canvas.addEventListener('mousemove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const y = e.clientY - rect.top;
+      paddle.left.y = clamp(y - paddle.height / 2, 0, HEIGHT - paddle.height);
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp') arrowUp = true;
+      if (e.key === 'ArrowDown') arrowDown = true;
+      if (e.key === ' ' || e.key === 'Spacebar') {
+        e.preventDefault();
+        // If paused, start; if serving and running, serve; if running and not serving, toggle pause
+        if (!running) {
+          startGame();
+        } else if (serving) {
+          // If server is computer, ignore (it will auto-serve shortly)
+          if (server === 'left') serveBall();
+        } else {
+          // Space toggles pause when ball is active
+          toggleRunning();
+        }
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'ArrowUp') arrowUp = false;
+      if (e.key === 'ArrowDown') arrowDown = false;
+    });
+
+    // Buttons and UI
+    function setDifficulty(d) {
+      if (d === 'easy') { aiMaxSpeed = 3.0; aiError = 0.20; }
+      else if (d === 'medium') { aiMaxSpeed = 4.4; aiError = 0.06; }
+      else if (d === 'hard') { aiMaxSpeed = 6.0; aiError = 0.01; }
+    }
+    difficultySel.addEventListener('change', (e) => {
+      setDifficulty(e.target.value);
+    });
+
+    toggleBtn.addEventListener('click', () => {
+      if (!running) startGame();
+      else toggleRunning();
+    });
+
+    restartBtn.addEventListener('click', () => {
+      leftScore = 0; rightScore = 0;
+      leftScoreEl.textContent = leftScore; rightScoreEl.textContent = rightScore;
+      paddle.left.y = (HEIGHT - paddle.height)/2; paddle.right.y = (HEIGHT - paddle.height)/2;
+      server = Math.random() > 0.5 ? 'left' : 'right';
+      resetBallForServe(server);
+      if (!running) startGame(); // auto start on restart
+    });
+
+    function toggleRunning() {
+      running = !running;
+      toggleBtn.textContent = running ? 'Pause' : 'Start';
+      if (running) {
+        // resume loop
+        if (!animationId) animationId = requestAnimationFrame(step);
+      } else {
+        // pause
+        if (animationId) { cancelAnimationFrame(animationId); animationId = null; }
+      }
+      updateServeDisplay();
+    }
+
+    function startGame() {
+      // ensure audio context is allowed on user gesture
+      ensureAudio();
+      running = true;
+      toggleBtn.textContent = 'Pause';
+      if (animationId) cancelAnimationFrame(animationId);
+      animationId = requestAnimationFrame(step);
+      updateServeDisplay();
+    }
+
+    // Initialize
+    setDifficulty(difficultySel.value);
+    leftScoreEl.textContent = leftScore; rightScoreEl.textContent = rightScore;
+    resetBallForServe(server);
+
+    // expose a little help to users when they first load
+    overlay.style.display = 'block';
+    overlay.textContent = 'Press Start (or Space) to begin — then Space to serve when it says "press Space".';
+
+    // make sure overlay hides appropriately after a few seconds if running
+    setTimeout(() => {
+      if (!running) updateServeDisplay();
+    }, 1500);
+
+    // clean-up any AI serve timer on unload
+    window.addEventListener('beforeunload', () => {
+      if (window._aiServeTimeout) clearTimeout(window._aiServeTimeout);
+    });
+  })();
+  </script>
+</body>
+</html>
